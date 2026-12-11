@@ -9,6 +9,7 @@ interface SettingsScreenProps {
 const SettingsScreen: React.FC<SettingsScreenProps> = ({ settings, setSettings }) => {
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showMistralKey, setShowMistralKey] = useState(false);
+  const [showGrokKey, setShowGrokKey] = useState(false);
 
   const updateSetting = (key: keyof AppSettings, value: string) => {
     setSettings({ ...settings, [key]: value });
@@ -41,6 +42,12 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({ settings, setSettings }
                             className={`flex-1 py-3 rounded-xl transition-all font-bold text-xs uppercase tracking-widest border ${settings.provider === 'mistral' ? 'bg-[#00E5FF]/10 text-[#00E5FF] border-[#00E5FF]/40' : 'bg-black/40 text-on-surface-variant border-white/5 hover:border-white/20'}`}
                           >
                             Mistral
+                          </button>
+                          <button 
+                            onClick={() => updateSetting('provider', 'grok')}
+                            className={`flex-1 py-3 rounded-xl transition-all font-bold text-xs uppercase tracking-widest border ${settings.provider === 'grok' ? 'bg-[#00E5FF]/10 text-[#00E5FF] border-[#00E5FF]/40' : 'bg-black/40 text-on-surface-variant border-white/5 hover:border-white/20'}`}
+                          >
+                            Grok
                           </button>
                        </div>
                     </div>
@@ -111,6 +118,40 @@ const SettingsScreen: React.FC<SettingsScreenProps> = ({ settings, setSettings }
                               <option value="mistral-large-latest">Mistral Large</option>
                               <option value="mistral-small-latest">Mistral Small</option>
                               <option value="open-mixtral-8x22b">Mixtral 8x22b</option>
+                           </select>
+                        </div>
+                      </>
+                    )}
+
+                    {settings.provider === 'grok' && (
+                      <>
+                        <div>
+                           <label className="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest block mb-2">Grok API Key (xAI)</label>
+                           <div className="flex gap-4">
+                              <input 
+                                type={showGrokKey ? "text" : "password"} 
+                                value={settings.grokKey} 
+                                onChange={(e) => updateSetting('grokKey', e.target.value)}
+                                placeholder="xai-..."
+                                className="flex-1 px-5 py-3 rounded-xl bg-black/40 border border-white/5 text-primary-fixed block text-sm outline-none focus:border-primary/40 transition-all" 
+                              />
+                              <button 
+                                onClick={() => setShowGrokKey(!showGrokKey)}
+                                className="px-6 py-2 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-all font-bold text-xs uppercase tracking-widest"
+                              >
+                                {showGrokKey ? "Hide" : "Show"}
+                              </button>
+                           </div>
+                        </div>
+                        <div>
+                           <label className="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest block mb-2">Grok Model</label>
+                           <select 
+                             className="w-full px-5 py-3 rounded-xl bg-black/40 border border-white/5 text-sm appearance-none outline-none focus:border-primary/40 transition-all text-on-surface-variant cursor-pointer"
+                             value={settings.grokModel || 'grok-3'}
+                             onChange={(e) => updateSetting('grokModel', e.target.value)}
+                           >
+                              <option value="grok-3">Grok 3</option>
+                              <option value="grok-3-mini">Grok 3 Mini</option>
                            </select>
                         </div>
                       </>

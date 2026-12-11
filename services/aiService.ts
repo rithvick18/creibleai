@@ -1,5 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
-import { AnalysisResult, ChatMessage, ModelConfig, defaultModelSettings } from "../types";
+import { AnalysisResult, AppSettings, ChatMessage, ModelSettings, defaultModelSettings } from "../types";
 
 const CLINICAL_SYSTEM_INSTRUCTION = `
 You are **CreíbleAI**, an elite, high-stakes medical reasoning engine and diagnostic assistant. Your primary directive is **absolute clinical safety, rigorous evidence-based verifiability, and zero hallucination.**
@@ -74,12 +74,75 @@ You are **CreíbleAI**, an elite, highly advanced general intelligence assistant
 * **NO HALLUCINATION:** If you do not know something or cannot verify it via search, state so clearly.
 `;
 
+interface OpenAICompatibleConfig {
+  providerLabel: string;
+  endpoint: string;
+  apiKey: string;
+  model: string;
+}
+
+/**
+ * Resolve the configured Gemini API key from user settings or Vite environment variables.
+ */
+export function resolveGeminiApiKey(settings: AppSettings): string {
+  const envKey =
+    import.meta.env.VITE_GEMINI_API_KEY ||
+    (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '') ||
+    '';
+  return settings.geminiKey.trim() || envKey.trim();
+}
+
+async function callOpenAICompatibleProvider(
+  config: OpenAICompatibleConfig,
+  systemInstruction: string,
+  chatHistory: ChatMessage[],
+  userQuery: string,
+  temperature: number,
+  mode: 'normal' | 'clinical' | 'legal'
+): Promise<AnalysisResult> {
+  if (!config.apiKey.trim()) {
+    throw new Error(`${config.providerLabel} API Key is missing. Please set it in Settings.`);
+  }
+
+  const historyMessages = chatHistory.map((msg) => ({
+    role: msg.role === 'user' ? ('user' as const) : ('assistant' as const),
+    content: msg.content,
+  }));
+
+  const response = await fetch(config.endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${config.apiKey.trim()}`,
+    },
+    body: JSON.stringify({
+      model: config.model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        ...historyMessages,
+        { role: "user", content: userQuery },
+      ],
+      temperature,
+    }),
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    const errorDetail = errData?.error?.message || errData?.message;
+    throw new Error(errorDetail || `${config.providerLabel} API Error: ${response.status} ${response.statusText}`);
+  }
+
+  const data = await response.json();
+  const text = data.choices?.[0]?.message?.content || "";
+  return parseResponse(text, mode, []);
+}
+
 export const analyzeQuery = async (
   contextText: string,
   userQuery: string,
   mode: 'normal' | 'clinical' | 'legal',
-  appSettings: any,
-  modelSettings: any = defaultModelSettings,
+  appSettings: AppSettings,
+  modelSettings: ModelSettings = defaultModelSettings,
   chatHistory: ChatMessage[] = []
 ): Promise<AnalysisResult> => {
   let systemInstruction = "";
@@ -97,106 +160,81 @@ export const analyzeQuery = async (
     systemInstruction += `\n\n<context>\n${contextText}\n</context>`;
   }
 
-  const defaultGeminiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
+  const temperature = modelSettings[mode]?.temperature ?? (mode === 'normal' ? 0.7 : 0.2);
 
-  if (appSettings.provider === 'mistral') {
-    const mistralKey = appSettings.mistralKey;
-    if (!mistralKey) {
-      throw new Error("Mistral API Key is missing. Please set it in Settings.");
-    }
-    console.log(`Analyzing query with model ${appSettings.mistralModel} (Mistral)...`);
-    
-    // Call Mistral API via fetch
-    try {
-      // Build multi-turn message array from chat history
-      const historyMessages = chatHistory.map(msg => ({
-        role: msg.role === 'user' ? 'user' as const : 'assistant' as const,
-        content: msg.content
-      }));
+  if (appSettings.provider === 'mistral' || appSettings.provider === 'grok') {
+    const providerConfigs: Record<'mistral' | 'grok', OpenAICompatibleConfig> = {
+      mistral: {
+        providerLabel: 'Mistral',
+        endpoint: 'https://api.mistral.ai/v1/chat/completions',
+        apiKey: appSettings.mistralKey,
+        model: appSettings.mistralModel || 'mistral-large-latest',
+      },
+      grok: {
+        providerLabel: 'Grok',
+        endpoint: 'https://api.x.ai/v1/chat/completions',
+        apiKey: appSettings.grokKey,
+        model: appSettings.grokModel || 'grok-3',
+      },
+    };
 
-      const response = await fetch("https://api.mistral.ai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${mistralKey}`
-        },
-        body: JSON.stringify({
-          model: appSettings.mistralModel || 'mistral-large-latest',
-          messages: [
-            { role: "system", content: systemInstruction },
-            ...historyMessages,
-            { role: "user", content: userQuery }
-          ],
-          temperature: mode === 'normal' ? 0.7 : 0.2
-        })
+    const config = providerConfigs[appSettings.provider];
+    return callOpenAICompatibleProvider(
+      config,
+      systemInstruction,
+      chatHistory,
+      userQuery,
+      temperature,
+      mode
+    );
+  }
+
+  const apiKey = resolveGeminiApiKey(appSettings);
+  if (!apiKey) {
+    throw new Error("Gemini API Key is missing. Please set it in Settings.");
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+
+  try {
+    // Build multi-turn contents from chat history
+    const historyContents = chatHistory.map((msg) => ({
+      role: msg.role === 'user' ? ('user' as const) : ('model' as const),
+      parts: [{ text: msg.content }],
+    }));
+
+    const contents = [
+      ...historyContents,
+      { role: 'user' as const, parts: [{ text: userQuery }] },
+    ];
+
+    const response = await ai.models.generateContent({
+      model: appSettings.geminiModel || 'gemini-2.5-flash',
+      contents,
+      config: {
+        tools: [{ googleSearch: {} }],
+        systemInstruction,
+        temperature,
+      },
+    });
+
+    const text = response.text || "";
+
+    const sources: { title: string; url: string }[] = [];
+    const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
+    if (groundingMetadata && groundingMetadata.groundingChunks) {
+      groundingMetadata.groundingChunks.forEach((chunk: any) => {
+        if (chunk.web && chunk.web.uri) {
+          sources.push({ title: chunk.web.title || "Source", url: chunk.web.uri });
+        }
       });
-      
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.message || `Mistral API Error: ${response.status} ${response.statusText}`);
-      }
-      
-      const data = await response.json();
-      const text = data.choices[0]?.message?.content || "";
-      return parseResponse(text, mode, []);
-    } catch (error) {
-       console.error("DETAILED Mistral API Error:", error);
-       throw error;
     }
-  } else {
-    const apiKey = appSettings.geminiKey || defaultGeminiKey;
-    if (!apiKey) {
-      throw new Error("Gemini API Key is missing. Please set it in Settings.");
-    }
+    const uniqueSources = Array.from(new Map(sources.map((item) => [item.url, item])).values());
 
-    const ai = new GoogleGenAI({ apiKey });
-
-    console.log(`Analyzing query Then why dows honme page with model ${appSettings.geminiModel || 'gemini-2.5-flash'} (Gemini)...`);
-
-    try {
-      // Build multi-turn contents from chat history
-      const historyContents = chatHistory.map(msg => ({
-        role: msg.role === 'user' ? 'user' as const : 'model' as const,
-        parts: [{ text: msg.content }]
-      }));
-
-      const contents = [
-        ...historyContents,
-        { role: 'user' as const, parts: [{ text: userQuery }] }
-      ];
-
-      const response = await ai.models.generateContent({
-        model: appSettings.geminiModel || 'gemini-2.5-flash',
-        contents,
-        config: {
-          tools: [{ googleSearch: {} }],
-          systemInstruction: systemInstruction,
-          temperature: mode === 'normal' ? 0.7 : 0.2, 
-        },
-      });
-
-      const text = response.text || "";
-      
-      const sources: { title: string; url: string }[] = [];
-      const groundingMetadata = response.candidates?.[0]?.groundingMetadata;
-      if (groundingMetadata && groundingMetadata.groundingChunks) {
-        groundingMetadata.groundingChunks.forEach((chunk: any) => {
-          if (chunk.web && chunk.web.uri) {
-            sources.push({ title: chunk.web.title || "Source", url: chunk.web.uri });
-          }
-        });
-      }
-      const uniqueSources = Array.from(new Map(sources.map((item) => [item.url, item])).values());
-
-      return parseResponse(text, mode, uniqueSources);
-    } catch (error) {
-      console.error("DETAILED Gemini API Error:", error);
-      if (error instanceof Error) {
-        console.error("Error Message:", error.message);
-        console.error("Error Stack:", error.stack);
-      }
-      throw error;
-    }
+    return parseResponse(text, mode, uniqueSources);
+  } catch (error) {
+    console.error("DETAILED Gemini API Error:", error);
+    throw error;
   }
 };
 

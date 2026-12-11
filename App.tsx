@@ -8,14 +8,20 @@ import SettingsScreen from './components/SettingsScreen';
 import SettingsModal from './components/SettingsModal';
 import Dashboard from './components/Dashboard';
 import { ChatMessage, ChatSession, AppSettings } from './types';
-import { analyzeQuery } from './services/aiService';
+import { analyzeQuery, resolveGeminiApiKey } from './services/aiService';
 import { DEFAULT_CONTEXT } from './constants';
 
-const App: React.FC = () => {
-  // Auth State
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(true);
-  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(false);
+const DEFAULT_SETTINGS: AppSettings = {
+  provider: 'gemini',
+  geminiKey: '',
+  mistralKey: '',
+  grokKey: '',
+  geminiModel: 'gemini-2.5-flash',
+  mistralModel: 'mistral-large-latest',
+  grokModel: 'grok-3'
+};
 
+const App: React.FC = () => {
   // Layout State
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
   const [currentView, setCurrentView] = useState<'chat' | 'settings'>('chat');
@@ -31,72 +37,101 @@ const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = localStorage.getItem('creible_settings');
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) {}
+      try {
+        return { ...DEFAULT_SETTINGS, ...JSON.parse(saved) };
+      } catch (e) {}
     }
-    return {
-      provider: 'gemini',
-      geminiKey: '',
-      mistralKey: '',
-      grokKey: '',
-      geminiModel: 'gemini-2.5-flash',
-      mistralModel: 'mistral-large-latest'
-    };
+    return DEFAULT_SETTINGS;
   });
 
   // History State
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
-
-  // Initialize Auth & History
-  useEffect(() => {
+  const [sessions, setSessions] = useState<ChatSession[]>(() => {
     const savedHistory = localStorage.getItem('creible_history');
     if (savedHistory) {
       try {
-        setSessions(JSON.parse(savedHistory));
+        return JSON.parse(savedHistory);
       } catch (e) {
         console.error("Failed to parse history", e);
       }
     }
-  }, []);
+    return [];
+  });
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
 
   // Save history on change
   useEffect(() => {
-    if (isAuthenticated) {
-      localStorage.setItem('creible_history', JSON.stringify(sessions));
-    }
-  }, [sessions, isAuthenticated]);
+    localStorage.setItem('creible_history', JSON.stringify(sessions));
+  }, [sessions]);
 
   useEffect(() => {
     localStorage.setItem('creible_settings', JSON.stringify(settings));
   }, [settings]);
 
+  // Helper: get active key for the current provider
+  const getActiveKey = (s: AppSettings): string => {
+    if (s.provider === 'gemini') return resolveGeminiApiKey(s);
+    if (s.provider === 'mistral') return s.mistralKey.trim();
+    return s.grokKey.trim();
+  };
 
-
-  // Session Management
-  const handleNewChat = (initialPrompt: string = '') => {
-    setMessages([]);
-    setCurrentQuery(initialPrompt);
-    setCurrentSessionId(null);
-    if (initialPrompt) {
-      // If there's an initial prompt, trigger send after a brief delay to allow state to update
-      setTimeout(() => {
-        handleSendWithQuery(initialPrompt);
-      }, 0);
+  const handleContextChange = (nextContext: string) => {
+    setContextText(nextContext);
+    if (currentSessionId) {
+      setSessions(prev =>
+        prev.map(s => (s.id === currentSessionId ? { ...s, contextText: nextContext } : s))
+      );
     }
   };
 
-  // Helper: get active key for the current provider
-  const getActiveKey = (s: AppSettings): string => {
-    if (s.provider === 'gemini') return s.geminiKey;
-    if (s.provider === 'mistral') return s.mistralKey;
-    return s.grokKey;
+  const handleModeChange = (nextMode: 'normal' | 'clinical' | 'legal') => {
+    setMode(nextMode);
+    if (currentSessionId) {
+      setSessions(prev =>
+        prev.map(s => (s.id === currentSessionId ? { ...s, mode: nextMode } : s))
+      );
+    }
   };
 
-  const handleSendWithQuery = async (query: string) => {
-    if (!query.trim() || isLoading) return;
+  const upsertSessionMessages = (
+    sessionId: string,
+    nextMessages: ChatMessage[],
+    titleSource: string,
+    activeMode: 'normal' | 'clinical' | 'legal',
+    activeContext: string
+  ) => {
+    setSessions(prev => {
+      const existing = prev.find(s => s.id === sessionId);
+      const updatedSession: ChatSession = existing
+        ? {
+            ...existing,
+            messages: nextMessages,
+            timestamp: Date.now(),
+            mode: activeMode,
+            contextText: activeContext
+          }
+        : {
+            id: sessionId,
+            title: titleSource.slice(0, 30) + (titleSource.length > 30 ? '...' : ''),
+            messages: nextMessages,
+            timestamp: Date.now(),
+            mode: activeMode,
+            contextText: activeContext
+          };
+      return [updatedSession, ...prev.filter(s => s.id !== sessionId)];
+    });
+  };
+
+  const sendMessage = async (
+    rawQuery: string,
+    baseMessages: ChatMessage[] = messages,
+    baseSessionId: string | null = currentSessionId,
+    activeContext: string = contextText
+  ) => {
+    const query = rawQuery.trim();
+    if (!query || isLoading) return;
 
     // Auto-open settings modal if no API key is saved
-    if (!getActiveKey(settings).trim()) {
+    if (!getActiveKey(settings)) {
       setIsSettingsModalOpen(true);
       return;
     }
@@ -104,48 +139,26 @@ const App: React.FC = () => {
     setCurrentQuery('');
     setIsLoading(true);
 
-    // Create User Message
     const userMsg: ChatMessage = {
       id: Date.now().toString(),
       role: 'user',
       content: query,
       timestamp: Date.now()
     };
-    
-    // Optimistic Update for UI
-    const updatedMessages = [...messages, userMsg];
+
+    const updatedMessages = [...baseMessages, userMsg];
     setMessages(updatedMessages);
 
-    // Handle Session Creation/Update immediately for user message
-    let sessionId = currentSessionId;
-    let currentSessionList = [...sessions];
-
-    if (!sessionId) {
-      sessionId = Date.now().toString();
+    const sessionId = baseSessionId || Date.now().toString();
+    if (!baseSessionId) {
       setCurrentSessionId(sessionId);
-      const newSession: ChatSession = {
-        id: sessionId,
-        title: query.slice(0, 30) + (query.length > 30 ? '...' : ''),
-        messages: updatedMessages,
-        timestamp: Date.now(),
-        mode: mode
-      };
-      currentSessionList = [newSession, ...currentSessionList];
-    } else {
-      currentSessionList = currentSessionList.map(s => 
-        s.id === sessionId ? { ...s, messages: updatedMessages, timestamp: Date.now() } : s
-      );
-      // Move current session to top
-      const currentSession = currentSessionList.find(s => s.id === sessionId);
-      if (currentSession) {
-         currentSessionList = [currentSession, ...currentSessionList.filter(s => s.id !== sessionId)];
-      }
     }
-    setSessions(currentSessionList);
+
+    upsertSessionMessages(sessionId, updatedMessages, query, mode, activeContext);
 
     try {
-      const result = await analyzeQuery(contextText, query, mode, settings, undefined, messages);
-      
+      const result = await analyzeQuery(activeContext, query, mode, settings, undefined, baseMessages);
+
       const aiMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
@@ -158,33 +171,32 @@ const App: React.FC = () => {
 
       const finalMessages = [...updatedMessages, aiMsg];
       setMessages(finalMessages);
-
-      // Final update to session with AI response
-      setSessions(prev => {
-        const list = prev.map(s => 
-          s.id === sessionId ? { ...s, messages: finalMessages } : s
-        );
-        // Ensure order is preserved (active on top)
-        const active = list.find(s => s.id === sessionId);
-        const rest = list.filter(s => s.id !== sessionId);
-        return active ? [active, ...rest] : list;
-      });
-
-    } catch (err: any) {
+      upsertSessionMessages(sessionId, finalMessages, query, mode, activeContext);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "An unexpected error occurred.";
       const errorMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: `Error: ${err.message || "An unexpected error occurred."}`,
+        content: `Error: ${message}`,
         timestamp: Date.now()
       };
       const errorMessages = [...updatedMessages, errorMsg];
       setMessages(errorMessages);
-      
-      setSessions(prev => prev.map(s => 
-        s.id === sessionId ? { ...s, messages: errorMessages } : s
-      ));
+      upsertSessionMessages(sessionId, errorMessages, query, mode, activeContext);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  // Session Management
+  const handleNewChat = (initialPrompt: string = '') => {
+    setMessages([]);
+    setCurrentSessionId(null);
+    if (initialPrompt.trim()) {
+      void sendMessage(initialPrompt, [], null, contextText);
+    } else {
+      setCurrentQuery('');
+      setContextText(DEFAULT_CONTEXT);
     }
   };
 
@@ -194,116 +206,23 @@ const App: React.FC = () => {
       setCurrentSessionId(id);
       setMessages(session.messages);
       setMode(session.mode);
+      setContextText(session.contextText ?? DEFAULT_CONTEXT);
       if (window.innerWidth < 768) {
-        setIsSidebarOpen(false); // Close sidebar on mobile on selection
+        setIsSidebarOpen(false);
       }
     }
   };
 
   const handleDeleteSession = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    const newSessions = sessions.filter(s => s.id !== id);
-    setSessions(newSessions);
+    setSessions(prev => prev.filter(s => s.id !== id));
     if (currentSessionId === id) {
       handleNewChat();
     }
   };
 
-  const handleSend = async () => {
-    if (!currentQuery.trim() || isLoading) return;
-
-    // Auto-open settings modal if no API key is saved
-    if (!getActiveKey(settings).trim()) {
-      setIsSettingsModalOpen(true);
-      return;
-    }
-
-    const query = currentQuery;
-    setCurrentQuery('');
-    setIsLoading(true);
-
-    // Create User Message
-    const userMsg: ChatMessage = {
-      id: Date.now().toString(),
-      role: 'user',
-      content: query,
-      timestamp: Date.now()
-    };
-    
-    // Optimistic Update for UI
-    const updatedMessages = [...messages, userMsg];
-    setMessages(updatedMessages);
-
-    // Handle Session Creation/Update immediately for user message
-    let sessionId = currentSessionId;
-    let currentSessionList = [...sessions];
-
-    if (!sessionId) {
-      sessionId = Date.now().toString();
-      setCurrentSessionId(sessionId);
-      const newSession: ChatSession = {
-        id: sessionId,
-        title: query.slice(0, 30) + (query.length > 30 ? '...' : ''),
-        messages: updatedMessages,
-        timestamp: Date.now(),
-        mode: mode
-      };
-      currentSessionList = [newSession, ...currentSessionList];
-    } else {
-      currentSessionList = currentSessionList.map(s => 
-        s.id === sessionId ? { ...s, messages: updatedMessages, timestamp: Date.now() } : s
-      );
-      // Move current session to top
-      const currentSession = currentSessionList.find(s => s.id === sessionId);
-      if (currentSession) {
-         currentSessionList = [currentSession, ...currentSessionList.filter(s => s.id !== sessionId)];
-      }
-    }
-    setSessions(currentSessionList);
-
-    try {
-      const result = await analyzeQuery(contextText, query, mode, settings, undefined, messages);
-      
-      const aiMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: result.answer,
-        thinking: result.thinking,
-        verificationStatus: result.verificationStatus,
-        sources: result.sources,
-        timestamp: Date.now()
-      };
-
-      const finalMessages = [...updatedMessages, aiMsg];
-      setMessages(finalMessages);
-
-      // Final update to session with AI response
-      setSessions(prev => {
-        const list = prev.map(s => 
-          s.id === sessionId ? { ...s, messages: finalMessages } : s
-        );
-        // Ensure order is preserved (active on top)
-        const active = list.find(s => s.id === sessionId);
-        const rest = list.filter(s => s.id !== sessionId);
-        return active ? [active, ...rest] : list;
-      });
-
-    } catch (err: any) {
-      const errorMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: `Error: ${err.message || "An unexpected error occurred."}`,
-        timestamp: Date.now()
-      };
-      const errorMessages = [...updatedMessages, errorMsg];
-      setMessages(errorMessages);
-      
-      setSessions(prev => prev.map(s => 
-        s.id === sessionId ? { ...s, messages: errorMessages } : s
-      ));
-    } finally {
-      setIsLoading(false);
-    }
+  const handleSend = () => {
+    void sendMessage(currentQuery);
   };
 
 
@@ -318,7 +237,7 @@ const App: React.FC = () => {
       {currentView !== 'settings' && (
         <Header 
           mode={mode} 
-          setMode={setMode} 
+          setMode={handleModeChange} 
           toggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
           isSidebarOpen={isSidebarOpen}
           currentView={currentView}
@@ -348,7 +267,7 @@ const App: React.FC = () => {
             settings={settings}
             onOpenSettings={() => setIsSettingsModalOpen(true)}
             mode={mode}
-            setMode={setMode}
+            setMode={handleModeChange}
           />
         )}
 
@@ -361,11 +280,11 @@ const App: React.FC = () => {
               onSend={handleSend}
               isLoading={isLoading}
               mode={mode}
-              setMode={setMode}
+              setMode={handleModeChange}
               isSidebarOpen={isSidebarOpen}
               isPaneVisible={isPaneVisible}
               setView={setCurrentView}
-              setContextText={setContextText}
+              setContextText={handleContextChange}
               onCloseSidebar={() => setIsSidebarOpen(false)}
             />
             
@@ -373,7 +292,7 @@ const App: React.FC = () => {
                <div className={`fixed right-0 top-20 bottom-0 w-full md:w-[400px] bg-[#131318]/90 backdrop-blur-3xl border-l border-white/5 transition-all duration-500 ease-in-out transform shadow-2xl z-20 ${isPaneVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'}`}>
                  <ContextPanel 
                    contextText={contextText} 
-                   setContextText={setContextText}
+                   setContextText={handleContextChange}
                  />
                </div>
             )}

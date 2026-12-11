@@ -1,10 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { ChatMessage } from '../types';
 import ReactMarkdown from 'react-markdown';
-import * as pdfjsLib from 'pdfjs-dist';
-
-// Set the worker source for pdf.js
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
+import { extractDocumentText } from '../utils/fileParser';
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -19,19 +16,6 @@ interface ChatPanelProps {
   setView: (view: 'chat' | 'settings') => void;
   setContextText: (text: string) => void;
   onCloseSidebar: () => void;
-}
-
-/** Extract all text from a PDF ArrayBuffer using pdf.js */
-async function extractPdfText(arrayBuffer: ArrayBuffer): Promise<string> {
-  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-  const pages: string[] = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    const strings = content.items.map((item: any) => item.str);
-    pages.push(strings.join(' '));
-  }
-  return pages.join('\n\n');
 }
 
 const ChatPanel: React.FC<ChatPanelProps> = ({ 
@@ -52,6 +36,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attachedFileName, setAttachedFileName] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
 
   const applyFileContent = (text: string) => {
     setContextText(text);
@@ -63,39 +48,16 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setAttachError(null);
     setAttachedFileName(file.name);
-    const isPdf = file.name.toLowerCase().endsWith('.pdf');
 
     try {
-      if (isPdf) {
-        // Read PDF as ArrayBuffer and extract text
-        const arrayBuffer = await file.arrayBuffer();
-        const text = await extractPdfText(arrayBuffer);
-        if (text.trim()) {
-          applyFileContent(text);
-        } else {
-          setAttachedFileName(null);
-          alert('Could not extract text from this PDF. It may be image-based (scanned).');
-        }
-      } else {
-        // Plain text files
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          const text = ev.target?.result as string;
-          if (text) {
-            applyFileContent(text);
-          }
-        };
-        reader.onerror = () => {
-          setAttachedFileName(null);
-          console.error('Failed to read the file.');
-        };
-        reader.readAsText(file);
-      }
+      const text = await extractDocumentText(file);
+      applyFileContent(text);
     } catch (err) {
       console.error('File processing error:', err);
       setAttachedFileName(null);
-      alert('Failed to process the file. Please try a different format.');
+      setAttachError(err instanceof Error ? err.message : 'Failed to process the file. Please try a different format.');
     }
     // Reset so the same file can be re-selected
     e.target.value = '';
@@ -103,6 +65,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const handleRemoveFile = () => {
     setAttachedFileName(null);
+    setAttachError(null);
     setContextText('');
   };
 
@@ -273,7 +236,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
                    <input
                      ref={fileInputRef}
                      type="file"
-                     accept=".txt,.md,.csv,.json,.pdf,.doc,.docx"
+                     accept=".txt,.md,.csv,.json,.pdf"
                      className="hidden"
                      onChange={handleFileAttach}
                    />
@@ -306,6 +269,14 @@ const ChatPanel: React.FC<ChatPanelProps> = ({
               </div>
 
               {/* Input Area */}
+              {attachError && (
+                <div className="mx-6 mt-2 px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-[11px] text-red-300 flex items-center justify-between">
+                  <span>{attachError}</span>
+                  <button onClick={() => setAttachError(null)} className="text-red-300/70 hover:text-red-200 ml-3 font-bold uppercase text-[10px]">
+                    Dismiss
+                  </button>
+                </div>
+              )}
               <div className="flex items-end gap-3 p-5 pt-3">
                 <textarea 
                   ref={inputRef}

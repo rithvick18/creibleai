@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AppSettings } from '../types';
+import { resolveGeminiApiKey } from '../services/aiService';
 
 interface DashboardProps {
   onNewChat: (prompt: string) => void;
@@ -27,13 +28,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNewChat, setView, settings, onO
       ? settings.geminiModel
       : settings.provider === 'mistral'
       ? settings.mistralModel
-      : 'grok-3'; // default display for Grok
+      : settings.grokModel || 'grok-3';
   const hasKey =
     settings.provider === 'gemini'
-      ? !!settings.geminiKey
+      ? !!resolveGeminiApiKey(settings)
       : settings.provider === 'mistral'
-      ? !!settings.mistralKey
-      : !!(settings as any).grokKey;
+      ? !!settings.mistralKey.trim()
+      : !!settings.grokKey.trim();
 
   const suggestedPrompts = [
     'Explain quantum computing',

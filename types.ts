@@ -31,6 +31,7 @@ export interface ChatSession {
   messages: ChatMessage[];
   timestamp: number;
   mode: 'normal' | 'clinical' | 'legal';
+  contextText?: string;
 }
 
 export interface ModelConfig {
@@ -79,5 +80,6 @@ export interface AppSettings {
   grokKey: string;
   geminiModel: string;
   mistralModel: string;
+  grokModel?: string;
 }
 
