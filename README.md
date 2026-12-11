@@ -2,6 +2,8 @@
 
 A high-stakes clinical, legal, and general reasoning workspace designed for safety, verifiability, and citation-backed intelligence.
 
+> **Disclaimer & Privacy:** CreíbleAI is a research and demonstration workspace—it is not HIPAA-compliant and is not a substitute for licensed clinical judgment or legal counsel. Document contexts and prompts are sent directly from your browser to your selected third-party AI provider (Gemini, Mistral, or Grok) using API keys stored in `localStorage`, so avoid uploading real PHI or confidential client records.
+
 ## Overview
 
 CreíbleAI pairs structured Chain-of-Thought reasoning with strict document grounding (**Context Lock**) and multi-provider LLM execution so professionals can analyze clinical notes, legal documents, and general queries with transparent verification status and source citations.
